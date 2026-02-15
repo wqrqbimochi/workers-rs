@@ -883,7 +883,11 @@ impl DurableObject for Chatroom {
 pub trait DurableObject: has_durable_object_attribute {
     fn new(state: State, env: Env) -> Self;
 
-    async fn fetch(&self, req: Request) -> Result<Response>;
+    #[allow(unused_variables, clippy::diverging_sub_expression)]
+    async fn fetch(&self, req: Request) -> Result<Response> {
+        worker_sys::console_error!("fetch() handler not implemented");
+        unimplemented!("fetch() handler")
+    }
 
     #[allow(clippy::diverging_sub_expression)]
     async fn alarm(&self) -> Result<Response> {

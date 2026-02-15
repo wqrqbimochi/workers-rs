@@ -1,5 +1,6 @@
 mod durable_object;
 mod event;
+mod rpc;
 mod send;
 
 use proc_macro::TokenStream;
@@ -134,6 +135,108 @@ pub fn event(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 pub fn send(attr: TokenStream, stream: TokenStream) -> TokenStream {
     send::expand_macro(attr, stream)
+}
+
+/// Generates RPC client and server bindings.
+///
+/// This macro simplifies creating type-safe RPCs between Workers, such as for
+/// communicating with a Durable Object. It can be applied to either a `trait`
+/// definition or an inherent `impl` block.
+///
+/// # On a `trait`
+///
+/// When applied to a trait, it generates a client struct named `{TraitName}Service`
+/// that implements the trait. This is useful for defining a shared RPC interface
+/// that both the client and server can depend on.
+///
+/// ```rust
+/// use worker::*;
+///
+/// #[rpc]
+/// pub trait Calculator {
+///     async fn add(&self, a: i32, b: i32) -> Result<i32>;
+/// }
+///
+/// async fn usage(stub: Stub) -> Result<()> {
+///     // The generated client can be created from a `Stub` or `Fetcher`.
+///     let client: CalculatorService = stub.into();
+///
+///     let sum = client.add(5, 10).await?;
+///     assert_eq!(sum, 15);
+///
+///     Ok(())
+/// }
+/// ```
+///
+/// # On an `impl` block
+///
+/// When applied to an inherent `impl` block (e.g., `impl MyType`), it automatically
+/// creates an RPC interface from the public async methods. This is convenient for
+/// exposing methods on a Durable Object without defining a separate `trait`.
+///
+/// The macro generates:
+/// 1. A new `pub` trait named `{TypeName}Rpc` based on the public methods.
+/// 2. A `pub` client struct named `{TypeName}Service`.
+/// 3. The necessary `wasm-bindgen` attributes on the original `impl` block to make it callable.
+///
+/// ```rust
+/// use worker::*;
+///
+/// #[durable_object]
+/// pub struct Counter {
+///     value: i32,
+///     state: State,
+/// }
+///
+/// #[rpc]
+/// impl Counter {
+///     // This public async method will be part of the RPC interface.
+///     pub async fn increment(&mut self, amount: i32) -> Result<i32> {
+///         self.value += amount;
+///         Ok(self.value)
+///     }
+///
+///     // Non-public methods are ignored.
+///     fn get_internal_value(&self) -> i32 {
+///         self.value
+///     }
+/// }
+///
+/// impl DurableObject for Counter {
+///     fn new(state: State, _env: Env) -> Self {
+///         Self { value: 0, state }
+///     }
+///
+///     async fn fetch(&self, _req: Request) -> Result<Response> {
+///         // The RPC methods are automatically handled.
+///         // The `fetch` handler is only needed for non-RPC HTTP requests.
+///         Response::ok(&format!("current value: {}", self.value))
+///     }
+/// }
+///
+/// async fn usage(stub: Stub) -> Result<()> {
+///     // Use the generated client struct.
+///     let mut client: CounterService = stub.into();
+///
+///     let new_value = client.increment(5).await?;
+///     assert_eq!(new_value, 5);
+///
+///     Ok(())
+/// }
+/// ```
+///
+/// # Method Requirements
+///
+/// For a method to be included in the RPC interface, it must meet the following criteria:
+/// - It must be `async`.
+/// - It must have a receiver (`&self` or `&mut self`).
+/// - It must return a `worker::Result<T>`.
+/// - Its arguments must be simple identifiers (e.g., `name: String`), not patterns.
+/// - The type `T` in `worker::Result<T>` and all argument types must implement `serde::Serialize` and `serde::Deserialize` for data transfer.
+/// - As a special case, if an argument or the success type `T` in `worker::Result<T>` is `wasm_bindgen::JsValue`, it will be passed through directly without serialization. This is useful for performance-critical paths or for handling types that cannot be serialized.
+#[proc_macro_attribute]
+pub fn rpc(attr: TokenStream, item: TokenStream) -> TokenStream {
+    rpc::expand_macro(attr, item)
 }
 
 #[doc(hidden)]

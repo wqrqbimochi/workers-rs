@@ -6,8 +6,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
+use serde::Deserialize;
 
 /// Default output dir passed to the internal build pipeline.
 ///
@@ -107,8 +108,13 @@ pub fn main() -> Result<()> {
     }
 
     if module_target {
+        let exported_classes = get_exported_class_names(&out_dir)?;
+        let do_class_names = get_durable_object_class_names()?;
+        let do_class_definitions = generate_do_wrappers(&do_class_names, &exported_classes);
+
         let shim = SHIM_FILE
-            .replace("$HANDLERS", &generate_handlers(&out_dir)?)
+            .replace("$HANDLERS", &generate_handlers(&out_dir, &do_class_names)?)
+            .replace("$DO_CLASSES", &do_class_definitions)
             .replace(
                 "$PANIC_CRITICAL_ERROR",
                 if builder.panic_unwind {
@@ -119,7 +125,7 @@ pub fn main() -> Result<()> {
             );
         fs::write(output_path(&out_dir, "shim.js"), shim)?;
 
-        add_export_wrappers(&out_dir)?;
+        add_export_wrappers(&out_dir, &exported_classes, &do_class_names)?;
 
         update_package_json(&out_dir)?;
 
@@ -139,7 +145,106 @@ pub fn main() -> Result<()> {
     Ok(())
 }
 
-fn generate_handlers(out_dir: &Path) -> Result<String> {
+fn get_exported_class_names(out_dir: &Path) -> Result<Vec<String>> {
+    let index_path = output_path(out_dir, "index.js");
+    let content = fs::read_to_string(&index_path)?;
+
+    let mut class_names = Vec::new();
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("export class ") {
+            if let Some(brace_pos) = rest.find("{") {
+                let class_name = rest[..brace_pos].trim();
+                class_names.push(class_name.to_string());
+            }
+        }
+    }
+
+    Ok(class_names)
+}
+
+const CONFIG_FILES: [&str; 3] = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
+
+#[derive(Debug, Deserialize)]
+struct WranglerConfig {
+    durable_objects: Option<DurableObjects>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DurableObjects {
+    bindings: Vec<DurableObjectBinding>,
+}
+
+#[derive(Debug, Deserialize)]
+struct DurableObjectBinding {
+    #[allow(unused)]
+    name: String,
+    class_name: String,
+}
+
+fn get_durable_object_class_names() -> Result<Vec<String>> {
+    for file_name in &CONFIG_FILES {
+        let path = Path::new(file_name);
+        if !path.exists() {
+            continue;
+        }
+
+        let mut config_str =
+            fs::read_to_string(path).with_context(|| format!("Failed to read {}.", file_name))?;
+
+        let wrangler_config: WranglerConfig = if file_name.ends_with(".toml") {
+            toml::from_str(&config_str)
+                .with_context(|| format!("Failed to parse {}.", file_name))?
+        } else {
+            json_strip_comments::strip(&mut config_str)
+                .with_context(|| format!("Failed to parse {}.", file_name))?;
+            serde_json::from_str(&config_str)
+                .with_context(|| format!("Failed to parse {}.", file_name))?
+        };
+
+        if let Some(durable_objects) = wrangler_config.durable_objects {
+            return Ok(durable_objects
+                .bindings
+                .into_iter()
+                .map(|b| b.class_name)
+                .collect());
+        }
+
+        return Ok(Vec::new());
+    }
+
+    Ok(Vec::new())
+}
+
+fn generate_do_wrappers(do_class_names: &[String], exported_classes: &[String]) -> String {
+    let mut definitions = String::new();
+    for class_name in do_class_names {
+        if exported_classes.contains(class_name) {
+            definitions.push_str(&format!(
+                r#"
+export class {class_name} extends DurableObject {{
+  constructor(state, env) {{
+    super(state, env);
+    const instance = new exports.{class_name}(state, env);
+
+    return new Proxy(this, {{
+      get: (target, prop) => {{
+        const original = Reflect.get(instance, prop);
+        if (typeof original === 'function') {{
+          return original.bind(instance);
+        }}
+        return original;
+      }},
+    }});
+  }}
+}}
+"#
+            ));
+        }
+    }
+    definitions
+}
+
+fn generate_handlers(out_dir: &Path, do_class_names: &[String]) -> Result<String> {
     let index_path = output_path(out_dir, "index.js");
     let content = fs::read_to_string(&index_path)?;
 
@@ -153,7 +258,9 @@ fn generate_handlers(out_dir: &Path) -> Result<String> {
             if let Some(bracket_pos) = rest.find("(") {
                 let func_name = rest[..bracket_pos].trim();
                 // strip the exported function (we re-wrap all handlers)
-                if !SYSTEM_FNS.contains(&func_name) {
+                if !SYSTEM_FNS.contains(&func_name)
+                    && !do_class_names.contains(&func_name.to_string())
+                {
                     func_names.push(func_name);
                 }
             }
@@ -198,26 +305,19 @@ fn generate_handlers(out_dir: &Path) -> Result<String> {
 
 static SYSTEM_FNS: &[&str] = &["__wbg_reset_state", "setPanicHook"];
 
-fn add_export_wrappers(out_dir: &Path) -> Result<()> {
-    let index_path = output_path(out_dir, "index.js");
-    let content = fs::read_to_string(&index_path)?;
-
-    let mut class_names = Vec::new();
-    for line in content.lines() {
-        if let Some(rest) = line.strip_prefix("export class ") {
-            if let Some(brace_pos) = rest.find("{") {
-                let class_name = rest[..brace_pos].trim();
-                class_names.push(class_name.to_string());
-            }
-        }
-    }
-
+fn add_export_wrappers(
+    out_dir: &Path,
+    exported_classes: &[String],
+    do_class_names: &[String],
+) -> Result<()> {
     let shim_path = output_path(out_dir, "shim.js");
     let mut output = fs::read_to_string(&shim_path)?;
-    for class_name in class_names {
-        output.push_str(&format!(
-            "export const {class_name} = new Proxy(exports.{class_name}, classProxyHooks);\n"
-        ));
+    for class_name in exported_classes {
+        if !do_class_names.contains(class_name) {
+            output.push_str(&format!(
+                "export const {class_name} = new Proxy(exports.{class_name}, classProxyHooks);\n"
+            ));
+        }
     }
     fs::write(&shim_path, output)?;
     Ok(())

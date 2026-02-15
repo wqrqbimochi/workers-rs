@@ -1,4 +1,4 @@
-import { WorkerEntrypoint } from "cloudflare:workers";
+import { WorkerEntrypoint, DurableObject } from "cloudflare:workers";
 import * as exports from "./index.js";
 
 Error.stackTraceLimit = 100;
@@ -36,6 +36,8 @@ function handleMaybeCritical(e) {
     criticalError = true;
   }
 }
+
+$DO_CLASSES
 
 class Entrypoint extends WorkerEntrypoint {}
 

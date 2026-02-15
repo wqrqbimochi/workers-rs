@@ -12,6 +12,7 @@ proc-macro = true
 path = "src/lib.rs"
 
 [dependencies]
+heck.workspace = true
 async-trait.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true

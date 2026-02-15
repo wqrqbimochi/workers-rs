@@ -1286,6 +1286,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "json-strip-comments"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25376d12b2f6ae53f986f86e2a808a56af03d72284ae24fc35a2e290d09ee3c3"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "kv-on-workers"
 version = "0.1.0"
 dependencies = [
@@ -3619,6 +3628,7 @@ dependencies = [
  "flate2",
  "glob",
  "heck",
+ "json-strip-comments",
  "log",
  "parking_lot",
  "path-clean",
@@ -3656,6 +3666,7 @@ name = "worker-macros"
 version = "0.7.4"
 dependencies = [
  "async-trait",
+ "heck",
  "proc-macro2",
  "quote",
  "syn",
